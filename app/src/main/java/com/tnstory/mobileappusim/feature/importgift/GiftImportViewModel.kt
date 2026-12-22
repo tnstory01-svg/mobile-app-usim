@@ -51,8 +51,11 @@ class GiftImportViewModel(
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(GiftImportUiState())
     val uiState: StateFlow<GiftImportUiState> = _uiState.asStateFlow()
+    private var scannerGeneration: Long = 0L
+    private var activeScannerToken: Long? = null
 
     fun selectMode(mode: ImportInputMode) {
+        activeScannerToken = null
         _uiState.update {
             it.copy(
                 selectedMode = mode,
@@ -62,6 +65,7 @@ class GiftImportViewModel(
     }
 
     fun onQrImageSelected(uri: Uri) {
+        activeScannerToken = null
         _uiState.update {
             it.copy(
                 selectedMode = ImportInputMode.QR_IMAGE,
@@ -93,16 +97,34 @@ class GiftImportViewModel(
     }
 
     fun onManualBodySubmit(rawBody: String) {
+        activeScannerToken = null
         clearManualFieldSignal()
         handleParsedResult(parser.parse(rawBody, ImportSource.MANUAL_BODY))
     }
 
     fun onHttpsLinkSubmit(rawLink: String) {
+        activeScannerToken = null
         clearManualFieldSignal()
         handleParsedResult(parser.parse(rawLink, ImportSource.HTTPS_LINK))
     }
 
-    fun onScannerOutcome(outcome: ScannerOutcome) {
+    /** Reserves a generation token for the optional external scanner Activity. */
+    fun beginScannerSession(): Long? {
+        if (_uiState.value.isDecoding || activeScannerToken != null) {
+            return null
+        }
+        qrDecoder.cancelActiveGeneration()
+        scannerGeneration += 1L
+        val token = scannerGeneration
+        activeScannerToken = token
+        return token
+    }
+
+    fun onScannerOutcome(token: Long, outcome: ScannerOutcome) {
+        if (activeScannerToken != token) {
+            return
+        }
+        activeScannerToken = null
         when (outcome) {
             is ScannerOutcome.Scanned -> handleParsedResult(
                 parser.parse(outcome.rawValue, ImportSource.SCANNER),
@@ -117,6 +139,7 @@ class GiftImportViewModel(
     }
 
     fun onCancelDecode() {
+        activeScannerToken = null
         qrDecoder.cancelActiveGeneration()
         _uiState.update {
             it.copy(
@@ -126,8 +149,24 @@ class GiftImportViewModel(
         }
     }
 
-    /** Invalidates active decode generation and clears transient sensitive inputs on backgrounding. */
+    /**
+     * Invalidates active decode generation and clears transient sensitive inputs on backgrounding.
+     * Leaves [activeScannerToken] intact so an external GMS scanner Activity returning to this
+     * screen can deliver its result.
+     */
     fun onBackgrounded() {
+        qrDecoder.cancelActiveGeneration()
+        _uiState.update {
+            it.copy(
+                isDecoding = false,
+                shouldClearManualInputToken = it.shouldClearManualInputToken + 1,
+            )
+        }
+    }
+
+    /** Invalidates scanner and decode generations when leaving the screen permanently. */
+    fun onScreenExited() {
+        activeScannerToken = null
         qrDecoder.cancelActiveGeneration()
         _uiState.update {
             it.copy(

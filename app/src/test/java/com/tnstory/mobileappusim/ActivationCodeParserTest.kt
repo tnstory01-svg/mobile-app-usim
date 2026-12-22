@@ -163,6 +163,12 @@ class ActivationCodeParserTest {
         ) as ActivationParseResult.Accepted
         assertTrue(valid2.confirmationRequiredFlag)
 
+        val validWithPort = parser.parse(
+            "https://gift.example:443/e?lpa=1%24smdp.example.com%24MATCH-002",
+            ImportSource.HTTPS_LINK,
+        ) as ActivationParseResult.Accepted
+        assertEquals("1\$smdp.example.com\$MATCH-002", validWithPort.submission.consume { it })
+
         // Envelope in query rejected
         assertRejected(
             ImportRejectionReason.ENVELOPE_NOT_ALLOWED,

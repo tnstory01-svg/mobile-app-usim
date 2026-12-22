@@ -1,7 +1,5 @@
 package com.tnstory.mobileappusim.feature.importgift
 
-import android.text.InputType
-import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import androidx.compose.foundation.layout.Arrangement
@@ -22,15 +20,21 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.widget.doAfterTextChanged
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tnstory.mobileappusim.core.designsystem.AccessiblePrimaryButton
 import com.tnstory.mobileappusim.core.designsystem.AccessibleSecondaryButton
 import com.tnstory.mobileappusim.core.designsystem.InfoCard
+import com.tnstory.mobileappusim.core.security.SensitiveEditText
+import com.tnstory.mobileappusim.core.security.SensitiveEditTextPolicy
 
 /**
  * Ephemeral manual input card for encoded SGP.22 body (`1$...`) or HTTPS gift link.
  *
- * Uses a non-saved EditText with autofill and personalized keyboard learning disabled,
- * and clears its text on submit, cancel, disposal, or backgrounding signals.
+ * Uses [SensitiveEditText] configured via [SensitiveEditTextPolicy] (no saved state, autofill,
+ * personalized learning, copy/cut/share, or third-party PROCESS_TEXT actions) and clears text
+ * synchronously on ON_PAUSE/ON_STOP, submit, cancel, and disposal.
  * Never reads or writes the system clipboard.
  */
 @Composable
@@ -44,17 +48,27 @@ fun ManualActivationInput(
     // Plain remember (NOT rememberSaveable) so raw codes never enter SavedState bundles.
     var inputText by remember(isLinkMode) { mutableStateOf("") }
     var editTextRef by remember { mutableStateOf<EditText?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Synchronously clear plaintext on ON_PAUSE / ON_STOP without waiting for Recomposer resume.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                inputText = ""
+                editTextRef?.text?.clear()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            inputText = ""
+            editTextRef?.text?.clear()
+        }
+    }
 
     LaunchedEffect(clearSignal) {
         inputText = ""
         editTextRef?.text?.clear()
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            inputText = ""
-            editTextRef?.text?.clear()
-        }
     }
 
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -82,14 +96,8 @@ fun ManualActivationInput(
                 .fillMaxWidth()
                 .padding(vertical = 4.dp),
             factory = { context ->
-                EditText(context).apply {
-                    isSaveEnabled = false
-                    setFreezesText(false)
-                    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-                    inputType = InputType.TYPE_CLASS_TEXT or
-                        InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-                        InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                    imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_DONE
+                SensitiveEditText(context).apply {
+                    SensitiveEditTextPolicy.configure(this)
                     minLines = 2
                     maxLines = 4
                     hint = if (isLinkMode) {

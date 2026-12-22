@@ -47,6 +47,9 @@ sealed interface ActivationParseResult {
  */
 class ActivationCodeParser {
     fun parse(rawInput: String, source: ImportSource): ActivationParseResult {
+        if (rawInput.length > SensitiveIngressPolicy.MAX_RAW_INPUT_CHARS) {
+            return ActivationParseResult.Rejected(ImportRejectionReason.PAYLOAD_TOO_LARGE)
+        }
         val trimmed = stripBomAndOuterAsciiWhitespace(rawInput)
         if (trimmed.isEmpty()) {
             return ActivationParseResult.Rejected(
@@ -110,6 +113,9 @@ class ActivationCodeParser {
         }
 
         val authorityAndPath = afterScheme.substring(0, queryIndex)
+        if (authorityAndPath.contains('\\')) {
+            return ActivationParseResult.Rejected(ImportRejectionReason.INVALID_HTTPS_LINK)
+        }
         val authorityEnd = authorityAndPath.indexOf('/')
         val authority = if (authorityEnd >= 0) {
             authorityAndPath.substring(0, authorityEnd)
@@ -119,8 +125,23 @@ class ActivationCodeParser {
         if (authority.isEmpty() || authority.contains('@')) {
             return ActivationParseResult.Rejected(ImportRejectionReason.INVALID_HTTPS_LINK)
         }
-        val hostPart = authority.substringBefore(':')
-        if (hostPart.isEmpty()) {
+        val colonIndex = authority.indexOf(':')
+        val hostPart: String
+        if (colonIndex >= 0) {
+            if (authority.indexOf(':', colonIndex + 1) >= 0) {
+                return ActivationParseResult.Rejected(ImportRejectionReason.INVALID_HTTPS_LINK)
+            }
+            hostPart = authority.substring(0, colonIndex)
+            val portPart = authority.substring(colonIndex + 1)
+            val portNum = portPart.takeIf { it.length in 1..5 && it.all { ch -> ch in '0'..'9' } }
+                ?.toIntOrNull()
+            if (portNum == null || portNum !in 1..65535) {
+                return ActivationParseResult.Rejected(ImportRejectionReason.INVALID_HTTPS_LINK)
+            }
+        } else {
+            hostPart = authority
+        }
+        if (!isValidHostnameSubset(hostPart)) {
             return ActivationParseResult.Rejected(ImportRejectionReason.INVALID_HTTPS_LINK)
         }
 

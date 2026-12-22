@@ -1,7 +1,6 @@
 package com.tnstory.mobileappusim.feature.importgift
 
 import android.content.ContentResolver
-import android.graphics.Bitmap
 import android.net.Uri
 import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
@@ -13,15 +12,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * Offline bundled ML Kit QR-only decoder.
  *
- * Passes EXIF rotation directly to [InputImage.fromBitmap] to avoid allocating duplicate
- * rotated bitmaps on memory-constrained phones, and recycles the backing bitmap strictly
- * inside ML Kit's completion listener (never on logical timeout).
+ * Reserves the single-flight slot and 5-second logical timeout before loading image bytes on IO,
+ * passes EXIF rotation directly to [InputImage.fromBitmap], and recycles the backing bitmap
+ * strictly inside ML Kit's completion listener (never on logical timeout).
  */
 class BundledMlKitQrDecoder(
     contentResolver: ContentResolver,
@@ -44,47 +42,24 @@ class BundledMlKitQrDecoder(
     }
 
     override fun decodeFromUri(uri: Uri, onResult: (QrDecodeResult) -> Unit): Boolean {
-        if (resourceScope.hasInFlightTask) {
-            resourceScope.invalidateCurrentGeneration()
-            onResult(QrDecodeResult.Busy)
-            return false
-        }
-
-        val generationAtStart = resourceScope.generation
-        decoderScope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                imageLoader.load(uri)
-            }
-            if (resourceScope.generation != generationAtStart) {
-                if (loaded is LoadedImageResult.Success && !loaded.bitmap.isRecycled) {
-                    loaded.bitmap.recycle()
+        return coordinator.startAsyncLoadAndDecode(
+            loadInput = {
+                val loaded = withContext(Dispatchers.IO) {
+                    imageLoader.load(uri)
                 }
-                return@launch
-            }
-
-            when (loaded) {
-                LoadedImageResult.TooLarge -> onResult(QrDecodeResult.ImageTooLarge)
-                LoadedImageResult.Invalid -> onResult(QrDecodeResult.InvalidImage)
-                is LoadedImageResult.Success -> runMlKitTask(loaded.bitmap, loaded.rotationDegrees, onResult)
-            }
-        }
-        return true
-    }
-
-    private fun runMlKitTask(
-        bitmap: Bitmap,
-        rotationDegrees: Int,
-        onResult: (QrDecodeResult) -> Unit,
-    ) {
-        coordinator.startDecode(
-            input = bitmap,
-            releaseInput = { ownedBitmap ->
-                if (!ownedBitmap.isRecycled) {
-                    ownedBitmap.recycle()
+                when (loaded) {
+                    is LoadedImageResult.Success -> QrDecodeCoordinator.AsyncLoadOutcome.Loaded(loaded)
+                    LoadedImageResult.TooLarge -> QrDecodeCoordinator.AsyncLoadOutcome.TooLarge
+                    LoadedImageResult.Invalid -> QrDecodeCoordinator.AsyncLoadOutcome.Invalid
                 }
             },
-            launchDetector = { ownedBitmap, onComplete ->
-                val inputImage = InputImage.fromBitmap(ownedBitmap, rotationDegrees)
+            releaseInput = { owned ->
+                if (!owned.bitmap.isRecycled) {
+                    owned.bitmap.recycle()
+                }
+            },
+            launchDetector = { owned, onComplete ->
+                val inputImage = InputImage.fromBitmap(owned.bitmap, owned.rotationDegrees)
                 val task = getOrCreateScanner().process(inputImage)
                 var latestResult: QrDecodeResult = QrDecodeResult.NoQrFound
                 task.addOnSuccessListener { barcodes ->

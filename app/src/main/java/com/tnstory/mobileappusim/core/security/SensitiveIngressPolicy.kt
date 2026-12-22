@@ -9,6 +9,7 @@ object SensitiveIngressPolicy {
     const val MAX_DIMENSION_PX: Int = 4096
     const val MAX_TOTAL_PIXELS: Long = 16_777_216L
     const val MAX_BODY_ASCII_CHARS: Int = 255
+    const val MAX_RAW_INPUT_CHARS: Int = 2048
     private const val READ_BUFFER_SIZE = 8192
 
     sealed interface BoundedReadResult {

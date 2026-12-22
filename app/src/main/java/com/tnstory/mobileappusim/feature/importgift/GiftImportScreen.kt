@@ -76,7 +76,7 @@ fun GiftImportScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            viewModel.onBackgrounded()
+            viewModel.onScreenExited()
         }
     }
 
@@ -250,7 +250,12 @@ fun GiftImportScreen(
                 AccessibleSecondaryButton(
                     text = "다른 기기 화면 QR 스캔 (선택)",
                     enabled = !state.isDecoding,
-                    onClick = { codeScanner.scan(viewModel::onScannerOutcome) },
+                    onClick = {
+                        val token = viewModel.beginScannerSession()
+                        if (token != null) {
+                            codeScanner.scan { outcome -> viewModel.onScannerOutcome(token, outcome) }
+                        }
+                    },
                     leadingIcon = Icons.Rounded.Search,
                 )
                 Text(

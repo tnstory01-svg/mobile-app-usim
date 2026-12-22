@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        window.decorView.filterTouchesWhenObscured = true
 
         handleExternalIntent(intent)
 
@@ -70,10 +71,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Only accepts the internal non-secret resolution alert action; rejects all other extras silently. */
+    /** Only accepts the internal non-secret resolution alert action; strips all other extras silently. */
     private fun handleExternalIntent(incoming: Intent?) {
         if (incoming?.action == EuiccCallbackReceiver.ACTION_OPEN_ACTIVATION_FROM_NOTIFICATION) {
             openActivationSignal += 1
+        } else {
+            incoming?.replaceExtras(Bundle())
         }
     }
 }

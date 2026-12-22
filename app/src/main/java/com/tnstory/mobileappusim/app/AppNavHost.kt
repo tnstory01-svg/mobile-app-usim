@@ -59,8 +59,9 @@ fun AppNavHost(
     }
     var openManualModeSignal by remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
-    LaunchedEffect(currentRoute) {
+    DisposableEffect(currentRoute) {
         onSensitiveScreenChanged(JourneyRoute.isSensitiveRoute(currentRoute))
+        onDispose { }
     }
 
     LaunchedEffect(openActivationSignal) {

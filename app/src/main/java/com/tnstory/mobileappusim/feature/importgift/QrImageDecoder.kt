@@ -8,11 +8,13 @@ import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
 import com.tnstory.mobileappusim.core.security.SensitiveIngressPolicy
 import com.tnstory.mobileappusim.core.security.SensitiveResourceScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface QrDecodeResult {
     data class DecodedRaw(val rawValue: String) : QrDecodeResult
@@ -33,7 +35,7 @@ interface QrImageDecoder {
 
 /**
  * Pure, testable coordinator enforcing:
- * - single in-flight detector task
+ * - single in-flight task across BOTH async image loading and ML Kit decoding
  * - 5-second logical UI timeout (never claiming hard cancellation of ML Kit)
  * - generation invalidation suppressing late results
  * - completion-listener ownership of backing input release
@@ -44,6 +46,12 @@ class QrDecodeCoordinator(
     private val timeoutMillis: Long = SensitiveResourceScope.LOGICAL_TIMEOUT_MILLIS,
 ) {
     private var timeoutJob: Job? = null
+
+    sealed interface AsyncLoadOutcome<out Input> {
+        data class Loaded<Input>(val input: Input) : AsyncLoadOutcome<Input>
+        data object TooLarge : AsyncLoadOutcome<Nothing>
+        data object Invalid : AsyncLoadOutcome<Nothing>
+    }
 
     fun <Input> startDecode(
         input: Input,
@@ -58,21 +66,12 @@ class QrDecodeCoordinator(
             return false
         }
 
-        timeoutJob?.cancel()
-        timeoutJob = coroutineScope.launch {
-            delay(timeoutMillis)
-            if (resourceScope.isGenerationActive(token)) {
-                resourceScope.invalidateCurrentGeneration()
-                onResult(QrDecodeResult.TimedOut)
-            }
-        }
+        startTimeout(token, onResult)
 
-        var completed = false
+        val completed = AtomicBoolean(false)
         val completionCallback: (QrDecodeResult) -> Unit = { result ->
-            if (!completed) {
-                completed = true
-                timeoutJob?.cancel()
-                timeoutJob = null
+            if (completed.compareAndSet(false, true)) {
+                cancelTimeout()
                 resourceScope.completeTask(
                     token = token,
                     releaseInput = { releaseInput(input) },
@@ -90,16 +89,117 @@ class QrDecodeCoordinator(
         }
     }
 
+    /**
+     * Reserves the single in-flight slot and starts the 5-second logical timeout BEFORE
+     * beginning async image loading, eliminating concurrent IO/bitmap OOM races.
+     */
+    fun <Input> startAsyncLoadAndDecode(
+        loadInput: suspend () -> AsyncLoadOutcome<Input>,
+        releaseInput: (Input) -> Unit,
+        launchDetector: (input: Input, onComplete: (QrDecodeResult) -> Unit) -> Unit,
+        onResult: (QrDecodeResult) -> Unit,
+    ): Boolean {
+        val token = resourceScope.tryBeginTask()
+        if (token == null) {
+            onResult(QrDecodeResult.Busy)
+            return false
+        }
+
+        startTimeout(token, onResult)
+
+        coroutineScope.launch {
+            val loaded = try {
+                loadInput()
+            } catch (e: CancellationException) {
+                cancelTimeout()
+                resourceScope.completeTask(token = token, releaseInput = {}, onActiveResult = {})
+                throw e
+            } catch (_: RuntimeException) {
+                cancelTimeout()
+                resourceScope.completeTask(
+                    token = token,
+                    releaseInput = {},
+                    onActiveResult = { onResult(QrDecodeResult.InvalidImage) },
+                )
+                return@launch
+            }
+
+            when (loaded) {
+                AsyncLoadOutcome.TooLarge -> {
+                    cancelTimeout()
+                    resourceScope.completeTask(
+                        token = token,
+                        releaseInput = {},
+                        onActiveResult = { onResult(QrDecodeResult.ImageTooLarge) },
+                    )
+                }
+                AsyncLoadOutcome.Invalid -> {
+                    cancelTimeout()
+                    resourceScope.completeTask(
+                        token = token,
+                        releaseInput = {},
+                        onActiveResult = { onResult(QrDecodeResult.InvalidImage) },
+                    )
+                }
+                is AsyncLoadOutcome.Loaded -> {
+                    val input = loaded.input
+                    if (!resourceScope.isGenerationActive(token)) {
+                        cancelTimeout()
+                        resourceScope.completeTask(
+                            token = token,
+                            releaseInput = { releaseInput(input) },
+                            onActiveResult = {},
+                        )
+                        return@launch
+                    }
+
+                    val completed = AtomicBoolean(false)
+                    val completionCallback: (QrDecodeResult) -> Unit = { result ->
+                        if (completed.compareAndSet(false, true)) {
+                            cancelTimeout()
+                            resourceScope.completeTask(
+                                token = token,
+                                releaseInput = { releaseInput(input) },
+                                onActiveResult = { onResult(result) },
+                            )
+                        }
+                    }
+
+                    try {
+                        launchDetector(input, completionCallback)
+                    } catch (_: RuntimeException) {
+                        completionCallback(QrDecodeResult.DecoderError)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
     fun cancelActiveGeneration() {
-        timeoutJob?.cancel()
-        timeoutJob = null
+        cancelTimeout()
         resourceScope.invalidateCurrentGeneration()
     }
 
     fun requestClose(closeDetector: () -> Unit) {
+        cancelTimeout()
+        resourceScope.requestClose(closeDetector)
+    }
+
+    private fun startTimeout(token: Long, onResult: (QrDecodeResult) -> Unit) {
+        timeoutJob?.cancel()
+        timeoutJob = coroutineScope.launch {
+            delay(timeoutMillis)
+            if (resourceScope.isGenerationActive(token)) {
+                resourceScope.invalidateCurrentGeneration()
+                onResult(QrDecodeResult.TimedOut)
+            }
+        }
+    }
+
+    private fun cancelTimeout() {
         timeoutJob?.cancel()
         timeoutJob = null
-        resourceScope.requestClose(closeDetector)
     }
 }
 
@@ -110,11 +210,15 @@ sealed interface LoadedImageResult {
     data object Invalid : LoadedImageResult
 }
 
-/** Reads an image URI with strict 10 MiB byte limit and 4096px / 16.7M pixel bounds. */
+/** Reads a content:// image URI with strict 10 MiB byte limit and 4096px / 16.7M pixel bounds. */
 class BoundedImageLoader(
     private val contentResolver: ContentResolver,
 ) {
     fun load(uri: Uri): LoadedImageResult {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            return LoadedImageResult.Invalid
+        }
+
         val declaredSize = queryDeclaredSize(uri)
         if (declaredSize != null && declaredSize > SensitiveIngressPolicy.MAX_SOURCE_BYTES) {
             return LoadedImageResult.TooLarge
