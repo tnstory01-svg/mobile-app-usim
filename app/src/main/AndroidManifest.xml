@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Optional notification permission (Android 13+) for resuming system resolution flow.
+         Note: WRITE_EMBEDDED_SUBSCRIPTIONS is a signature|privileged permission never granted
+         to regular Play Store apps, so it is intentionally omitted here; unaffiliated apps
+         rely on Android's EMBEDDED_SUBSCRIPTION_RESULT_RESOLVABLE_ERROR user-consent flow. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Strictly local-only privacy boundary: prevent transitive SDKs (e.g. ML Kit datatransport)
+         from adding network access. -->
+    <uses-permission
+        android:name="android.permission.INTERNET"
+        tools:node="remove" />
+
+    <queries>
+        <intent>
+            <action android:name="android.settings.MANAGE_ALL_SIM_PROFILES_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.telephony.euicc.action.MANAGE_EMBEDDED_SUBSCRIPTIONS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.WIRELESS_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.SETTINGS" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".app.MobileAppUsimApplication"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MobileAppUsim">
+
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="barcode_ui" />
+
+        <!-- Single activity, unlocked orientation and resizeable for split-screen / foldables /
+             landscape phones. Only MAIN/LAUNCHER intent-filter: no raw-code external intake. -->
+        <activity
+            android:name=".app.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".core.platform.EuiccCallbackReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

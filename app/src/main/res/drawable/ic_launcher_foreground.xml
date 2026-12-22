@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimal SIM card outline representing safe eSIM + USIM coexistence -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,26h24l12,12v40c0,3.3 -2.7,6 -6,6H38c-3.3,0 -6,-2.7 -6,-6V32c0,-3.3 2.7,-6 6,-6z" />
+    <path
+        android:fillColor="#005B6E"
+        android:pathData="M42,50h24c1.1,0 2,0.9 2,2v20c0,1.1 -0.9,2 -2,2H42c-1.1,0 -2,-0.9 -2,-2V52c0,-1.1 0.9,-2 2,-2z" />
+    <path
+        android:fillColor="#6CD4EE"
+        android:pathData="M46,56h16v4H46zM46,64h10v4H46z" />
+</vector>
